@@ -1,5 +1,5 @@
 
-name: RSDKv5 Full Extraction
+name: RSDKv5U Full Extraction
 
 on:
   workflow_dispatch:
@@ -12,17 +12,17 @@ jobs:
       - name: Checkout game archive
         uses: actions/checkout@v4
 
-      - name: Download extractor
+      - name: Download RSDKv5U extractor
         uses: actions/checkout@v4
         with:
-          repository: MainMemory/RSDKv5Extract
+          repository: Axanery/RSDKv5UExtract
           ref: master
           path: extractor-source
 
       - name: Install NuGet
         uses: NuGet/setup-nuget@v2
 
-      - name: Install .NET reference assemblies
+      - name: Install .NET 4.6.1 reference assemblies
         shell: pwsh
         run: |
           nuget install Microsoft.NETFramework.ReferenceAssemblies.net461 -Version 1.0.3 -OutputDirectory packages -NonInteractive
@@ -40,14 +40,13 @@ jobs:
           "<Project><Import Project=`"$path`" /></Project>" |
             Set-Content Directory.Build.targets
 
-      - name: Build extractor
+      - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
 
-      - name: Compile
+      - name: Build extractor
         run: msbuild extractor-source/RSDKv5Extract.sln /p:Configuration=Release
 
       - name: Locate extractor and file list
-        id: locate
         shell: pwsh
         run: |
           $exe = Get-ChildItem extractor-source -Recurse -Filter RSDKv5Extract.exe |
@@ -58,28 +57,19 @@ jobs:
             Select-Object -First 1
 
           if (!$exe -or !$list) {
-            throw "Extractor executable or file list not found"
+            throw "Extractor or file list not found"
           }
 
           "EXE=$($exe.FullName)" >> $env:GITHUB_ENV
           "LIST=$($list.FullName)" >> $env:GITHUB_ENV
 
-          Write-Host "Extractor: $($exe.FullName)"
-          Write-Host "File list: $($list.FullName)"
-
-          Write-Host "Music entries in file list:"
-          Select-String -Path $list.FullName -Pattern "Data/Music/"
-
-          Write-Host "Sound entries in file list:"
-          Select-String -Path $list.FullName -Pattern "Data/SoundFX/"
-
-      - name: Extract every RSDK archive
+      - name: Extract all RSDK archives
         shell: pwsh
         run: |
-          $files = Get-ChildItem -Path . -Filter "*.rsdk" -File
+          $files = Get-ChildItem . -Filter "*.rsdk" -File
 
           if ($files.Count -eq 0) {
-            throw "No RSDK files found in repository root"
+            throw "No RSDK archives found"
           }
 
           foreach ($file in $files) {
@@ -88,8 +78,6 @@ jobs:
 
             New-Item -ItemType Directory -Force -Path $output | Out-Null
 
-            Write-Host "Extracting $($file.Name)"
-
             & $env:EXE $file.FullName $env:LIST $output
 
             if ($LASTEXITCODE -ne 0) {
@@ -97,43 +85,36 @@ jobs:
             }
           }
 
-      - name: Inspect extracted resources
+      - name: Inspect audio and extracted files
         shell: pwsh
         run: |
-          $root = "extracted"
+          $all = Get-ChildItem extracted -Recurse -File
 
-          $all = Get-ChildItem $root -Recurse -File
-
-          $music = @($all | Where-Object { $_.Extension -eq ".ogg" })
-          $sound = @($all | Where-Object { $_.Extension -eq ".wav" })
-          $video = @($all | Where-Object { $_.Extension -eq ".ogv" })
+          $ogg = @($all | Where-Object { $_.Extension -eq ".ogg" })
+          $wav = @($all | Where-Object { $_.Extension -eq ".wav" })
+          $ogv = @($all | Where-Object { $_.Extension -eq ".ogv" })
 
           Write-Host "TOTAL FILES: $($all.Count)"
-          Write-Host "MUSIC FILES: $($music.Count)"
-          Write-Host "SOUND EFFECTS: $($sound.Count)"
-          Write-Host "VIDEO FILES: $($video.Count)"
+          Write-Host "MUSIC: $($ogg.Count)"
+          Write-Host "SOUND EFFECTS: $($wav.Count)"
+          Write-Host "VIDEOS: $($ogv.Count)"
 
           @"
           ## Extraction report
-
           - Total files: $($all.Count)
-          - Music (.ogg): $($music.Count)
-          - Sound effects (.wav): $($sound.Count)
-          - Videos (.ogv): $($video.Count)
+          - Music: $($ogg.Count)
+          - Sound effects: $($wav.Count)
+          - Videos: $($ogv.Count)
           "@ | Out-File $env:GITHUB_STEP_SUMMARY -Append
 
-          if ($music.Count -eq 0) {
-            Write-Warning "No music extracted. Check archive compatibility and file-list mappings."
-          }
+          Get-ChildItem extracted -Recurse -Directory |
+            Select-Object -ExpandProperty FullName |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append
 
-          if ($sound.Count -eq 0) {
-            Write-Warning "No sound effects extracted."
-          }
-
-      - name: Upload complete extraction
+      - name: Upload extracted resources
         uses: actions/upload-artifact@v4
         with:
-          name: RSDK-Full-Extraction
+          name: RSDKv5U-Full-Extraction
           path: extracted/
           if-no-files-found: error
           compression-level: 6
