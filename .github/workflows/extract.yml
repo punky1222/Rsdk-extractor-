@@ -1,0 +1,58 @@
+
+name: Extract RSDK Archives
+
+on:
+  workflow_dispatch:
+
+jobs:
+  extract:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout uploaded archives
+        uses: actions/checkout@v4
+
+      - name: Download extractor source
+        uses: actions/checkout@v4
+        with:
+          repository: MainMemory/RSDKv5Extract
+          ref: master
+          path: extractor-source
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build extractor
+        run: msbuild extractor-source/RSDKv5Extract.sln /p:Configuration=Release
+
+      - name: Extract all RSDK files
+        shell: pwsh
+        run: |
+          $exe = "extractor-source/RSDKv5Extract/bin/Release/RSDKv5Extract.exe"
+          $list = "extractor-source/RSDKv5Extract/rsdk_files_list.txt"
+
+          $files = Get-ChildItem -Path . -Filter "*.rsdk" -File
+
+          if ($files.Count -eq 0) {
+            throw "No RSDK files found in repository root."
+          }
+
+          foreach ($file in $files) {
+            $name = [System.IO.Path]::GetFileNameWithoutExtension($file.Name)
+            $output = "extracted/$name"
+
+            New-Item -ItemType Directory -Force -Path $output | Out-Null
+
+            & $exe $file.FullName $list $output
+
+            if ($LASTEXITCODE -ne 0) {
+              throw "Extraction failed for $($file.Name)"
+            }
+          }
+
+      - name: Upload extracted archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: Extracted-RSDK-Files
+          path: extracted/
+          if-no-files-found: error
