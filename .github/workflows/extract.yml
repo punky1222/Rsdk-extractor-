@@ -1,5 +1,5 @@
 
-name: Extract RSDK Archives
+name: RSDKv5 Full Extraction
 
 on:
   workflow_dispatch:
@@ -9,58 +9,77 @@ jobs:
     runs-on: windows-latest
 
     steps:
-      - name: Checkout uploaded archives
+      - name: Checkout game archive
         uses: actions/checkout@v4
 
-      - name: Download extractor source
+      - name: Download extractor
         uses: actions/checkout@v4
         with:
           repository: MainMemory/RSDKv5Extract
           ref: master
           path: extractor-source
 
-      - name: Setup NuGet
+      - name: Install NuGet
         uses: NuGet/setup-nuget@v2
 
-      - name: Install .NET 4.6.1 reference assemblies
+      - name: Install .NET reference assemblies
         shell: pwsh
         run: |
           nuget install Microsoft.NETFramework.ReferenceAssemblies.net461 -Version 1.0.3 -OutputDirectory packages -NonInteractive
 
-          $targets = Get-ChildItem packages -Recurse -Filter "Microsoft.NETFramework.ReferenceAssemblies.net461.targets" | Select-Object -First 1
+          $targets = Get-ChildItem packages -Recurse -Filter "*.targets" |
+            Where-Object { $_.FullName -like "*net461*" } |
+            Select-Object -First 1
 
-          if (-not $targets) {
-            throw "Reference assemblies targets file not found."
+          if (!$targets) {
+            throw "NET 4.6.1 reference assemblies missing"
           }
 
           $path = [System.Security.SecurityElement]::Escape($targets.FullName)
 
-          @"
-          <Project>
-            <Import Project="$path" />
-          </Project>
-          "@ | Set-Content Directory.Build.targets
-
-      - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@v2
+          "<Project><Import Project=`"$path`" /></Project>" |
+            Set-Content Directory.Build.targets
 
       - name: Build extractor
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Compile
         run: msbuild extractor-source/RSDKv5Extract.sln /p:Configuration=Release
 
-      - name: Extract archives
+      - name: Locate extractor and file list
+        id: locate
         shell: pwsh
         run: |
-          $exe = "extractor-source/RSDKv5Extract/bin/Release/RSDKv5Extract.exe"
-          $list = "extractor-source/RSDKv5Extract/rsdk_files_list.txt"
+          $exe = Get-ChildItem extractor-source -Recurse -Filter RSDKv5Extract.exe |
+            Where-Object { $_.FullName -like "*bin*Release*" } |
+            Select-Object -First 1
 
-          if (!(Test-Path $exe)) {
-            throw "Extractor executable not found."
+          $list = Get-ChildItem extractor-source -Recurse -Filter rsdk_files_list.txt |
+            Select-Object -First 1
+
+          if (!$exe -or !$list) {
+            throw "Extractor executable or file list not found"
           }
 
+          "EXE=$($exe.FullName)" >> $env:GITHUB_ENV
+          "LIST=$($list.FullName)" >> $env:GITHUB_ENV
+
+          Write-Host "Extractor: $($exe.FullName)"
+          Write-Host "File list: $($list.FullName)"
+
+          Write-Host "Music entries in file list:"
+          Select-String -Path $list.FullName -Pattern "Data/Music/"
+
+          Write-Host "Sound entries in file list:"
+          Select-String -Path $list.FullName -Pattern "Data/SoundFX/"
+
+      - name: Extract every RSDK archive
+        shell: pwsh
+        run: |
           $files = Get-ChildItem -Path . -Filter "*.rsdk" -File
 
           if ($files.Count -eq 0) {
-            throw "No RSDK archives found."
+            throw "No RSDK files found in repository root"
           }
 
           foreach ($file in $files) {
@@ -69,16 +88,52 @@ jobs:
 
             New-Item -ItemType Directory -Force -Path $output | Out-Null
 
-            & $exe $file.FullName $list $output
+            Write-Host "Extracting $($file.Name)"
+
+            & $env:EXE $file.FullName $env:LIST $output
 
             if ($LASTEXITCODE -ne 0) {
               throw "Extraction failed: $($file.Name)"
             }
           }
 
-      - name: Upload extracted files
+      - name: Inspect extracted resources
+        shell: pwsh
+        run: |
+          $root = "extracted"
+
+          $all = Get-ChildItem $root -Recurse -File
+
+          $music = @($all | Where-Object { $_.Extension -eq ".ogg" })
+          $sound = @($all | Where-Object { $_.Extension -eq ".wav" })
+          $video = @($all | Where-Object { $_.Extension -eq ".ogv" })
+
+          Write-Host "TOTAL FILES: $($all.Count)"
+          Write-Host "MUSIC FILES: $($music.Count)"
+          Write-Host "SOUND EFFECTS: $($sound.Count)"
+          Write-Host "VIDEO FILES: $($video.Count)"
+
+          @"
+          ## Extraction report
+
+          - Total files: $($all.Count)
+          - Music (.ogg): $($music.Count)
+          - Sound effects (.wav): $($sound.Count)
+          - Videos (.ogv): $($video.Count)
+          "@ | Out-File $env:GITHUB_STEP_SUMMARY -Append
+
+          if ($music.Count -eq 0) {
+            Write-Warning "No music extracted. Check archive compatibility and file-list mappings."
+          }
+
+          if ($sound.Count -eq 0) {
+            Write-Warning "No sound effects extracted."
+          }
+
+      - name: Upload complete extraction
         uses: actions/upload-artifact@v4
         with:
-          name: Extracted-RSDK-Files
+          name: RSDK-Full-Extraction
           path: extracted/
           if-no-files-found: error
+          compression-level: 6
