@@ -1,120 +1,88 @@
-
-name: RSDKv5U Full Extraction
+name: RSDKv5 Audio Extraction Only
 
 on:
   workflow_dispatch:
+    inputs:
+      archive:
+        description: 'RSDKv5 archive path in the repository'
+        required: true
+        default: 'Sonic3ku.rsdk'
 
 jobs:
-  extract:
-    runs-on: windows-latest
-
+  extract-audio:
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout game archive
+      - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Download RSDKv5U extractor
-        uses: actions/checkout@v4
-        with:
-          repository: Axanery/RSDKv5UExtract
-          ref: master
-          path: extractor-source
+      - name: Download alternative RSDKv5 extractor
+        run: git clone --depth 1 https://github.com/koolkdev/rsdkv5_extract.git extractor
 
-      - name: Install NuGet
-        uses: NuGet/setup-nuget@v2
-
-      - name: Install .NET 4.6.1 reference assemblies
-        shell: pwsh
+      - name: Extract only known music and sound-effect files
+        env:
+          ARCHIVE: ${{ inputs.archive }}
         run: |
-          nuget install Microsoft.NETFramework.ReferenceAssemblies.net461 -Version 1.0.3 -OutputDirectory packages -NonInteractive
+          set -e
+          test -f "$ARCHIVE" || { echo "Archive not found: $ARCHIVE"; exit 1; }
+          mkdir -p audio_output
+          cat > extract_audio_only.py <<'PY'
+          import os
+          import sys
 
-          $targets = Get-ChildItem packages -Recurse -Filter "*.targets" |
-            Where-Object { $_.FullName -like "*net461*" } |
-            Select-Object -First 1
+          sys.path.insert(0, os.path.abspath('extractor'))
+          import rsdkv5
 
-          if (!$targets) {
-            throw "NET 4.6.1 reference assemblies missing"
-          }
+          archive = os.environ['ARCHIVE']
+          output = 'audio_output'
+          manifest = os.path.join('extractor', 'sonic_mania_files_list.txt')
+          extensions = ('.ogg', '.wav', '.mp3', '.flac')
+          candidates = []
 
-          $path = [System.Security.SecurityElement]::Escape($targets.FullName)
+          with open(manifest, 'r') as source:
+              for line in source:
+                  path = line.strip()
+                  lower = path.lower()
+                  if (lower.startswith('data/music/') or
+                      lower.startswith('data/soundfx/')) and lower.endswith(extensions):
+                      candidates.append(path)
 
-          "<Project><Import Project=`"$path`" /></Project>" |
-            Set-Content Directory.Build.targets
+          rsdk = rsdkv5.RSDKv5(archive)
+          found = []
+          for path in candidates:
+              entry = rsdk.get_file(path)
+              if entry is None:
+                  continue
+              destination = os.path.join(output, path)
+              folder = os.path.dirname(destination)
+              if not os.path.isdir(folder):
+                  os.makedirs(folder)
+              with open(destination, 'wb') as target:
+                  target.write(entry.get_data())
+              found.append(path)
+              print('Extracted: ' + path)
 
-      - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@v2
+          report = os.path.join(output, 'REPORT.txt')
+          with open(report, 'w') as result:
+              result.write('RSDKv5 audio extraction report\n')
+              result.write('Archive: %s\n' % archive)
+              result.write('Known audio paths checked: %d\n' % len(candidates))
+              result.write('Audio files extracted: %d\n\n' % len(found))
+              if found:
+                  result.write('\n'.join(found) + '\n')
+              else:
+                  result.write('No matching music or sound-effect paths were present in the archive index.\n')
+          print('Checked %d known audio paths; extracted %d.' % (len(candidates), len(found)))
+          PY
+          docker run --rm \
+            -e ARCHIVE="$ARCHIVE" \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -w /work \
+            python:2.7-slim \
+            python extract_audio_only.py "$ARCHIVE"
 
-      - name: Build extractor
-        run: msbuild extractor-source/RSDKv5Extract.sln /p:Configuration=Release
-
-      - name: Locate extractor and file list
-        shell: pwsh
-        run: |
-          $exe = Get-ChildItem extractor-source -Recurse -Filter RSDKv5Extract.exe |
-            Where-Object { $_.FullName -like "*bin*Release*" } |
-            Select-Object -First 1
-
-          $list = Get-ChildItem extractor-source -Recurse -Filter rsdk_files_list.txt |
-            Select-Object -First 1
-
-          if (!$exe -or !$list) {
-            throw "Extractor or file list not found"
-          }
-
-          "EXE=$($exe.FullName)" >> $env:GITHUB_ENV
-          "LIST=$($list.FullName)" >> $env:GITHUB_ENV
-
-      - name: Extract all RSDK archives
-        shell: pwsh
-        run: |
-          $files = Get-ChildItem . -Filter "*.rsdk" -File
-
-          if ($files.Count -eq 0) {
-            throw "No RSDK archives found"
-          }
-
-          foreach ($file in $files) {
-            $name = [IO.Path]::GetFileNameWithoutExtension($file.Name)
-            $output = "extracted/$name"
-
-            New-Item -ItemType Directory -Force -Path $output | Out-Null
-
-            & $env:EXE $file.FullName $env:LIST $output
-
-            if ($LASTEXITCODE -ne 0) {
-              throw "Extraction failed: $($file.Name)"
-            }
-          }
-
-      - name: Inspect audio and extracted files
-        shell: pwsh
-        run: |
-          $all = Get-ChildItem extracted -Recurse -File
-
-          $ogg = @($all | Where-Object { $_.Extension -eq ".ogg" })
-          $wav = @($all | Where-Object { $_.Extension -eq ".wav" })
-          $ogv = @($all | Where-Object { $_.Extension -eq ".ogv" })
-
-          Write-Host "TOTAL FILES: $($all.Count)"
-          Write-Host "MUSIC: $($ogg.Count)"
-          Write-Host "SOUND EFFECTS: $($wav.Count)"
-          Write-Host "VIDEOS: $($ogv.Count)"
-
-          @"
-          ## Extraction report
-          - Total files: $($all.Count)
-          - Music: $($ogg.Count)
-          - Sound effects: $($wav.Count)
-          - Videos: $($ogv.Count)
-          "@ | Out-File $env:GITHUB_STEP_SUMMARY -Append
-
-          Get-ChildItem extracted -Recurse -Directory |
-            Select-Object -ExpandProperty FullName |
-            Out-File $env:GITHUB_STEP_SUMMARY -Append
-
-      - name: Upload extracted resources
+      - name: Upload audio extraction report and files
         uses: actions/upload-artifact@v4
         with:
-          name: RSDKv5U-Full-Extraction
-          path: extracted/
+          name: RSDKv5-Audio-Only
+          path: audio_output/
           if-no-files-found: error
-          compression-level: 6
